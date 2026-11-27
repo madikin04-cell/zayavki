@@ -1,0 +1,2052 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Заявки ЖКХ</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Supabase JS v2 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- SheetJS для чтения .xls и .xlsx -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <!-- Шрифт Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.2s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen flex flex-col antialiased selection:bg-blue-100 selection:text-blue-900">
+
+  <!-- ===================================================================== -->
+  <!-- ОСНОВНОЙ КОНТЕЙНЕР ПРИЛОЖЕНИЯ                                         -->
+  <!-- ===================================================================== -->
+  <main id="appRoot" class="flex-1 w-full max-w-3xl mx-auto px-3 sm:px-4 py-4 pb-20">
+    <!-- Начальный экран загрузки -->
+    <div class="flex flex-col items-center justify-center py-24 text-slate-500 gap-3">
+      <svg class="w-8 h-8 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+      </svg>
+      <span class="text-sm font-medium">Загрузка приложения...</span>
+    </div>
+  </main>
+
+  <!-- Скрытый input для загрузки Excel (.xls / .xlsx) -->
+  <input type="file" id="excelFileInput" accept=".xls,.xlsx" class="hidden" onchange="handleExcelUpload(event)" />
+
+  <!-- ===================================================================== -->
+  <!-- МОДАЛЬНОЕ ОКНО: ДЕТАЛИ ЗАЯВКИ (АДМИН И МАСТЕР)                        -->
+  <!-- ===================================================================== -->
+  <div id="ticketModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full sm:max-w-xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-fade-in">
+      <!-- Шапка модалки -->
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 flex-wrap" id="modalHeaderBadges"></div>
+          <h3 id="modalTicketTitle" class="text-base sm:text-lg font-bold text-slate-900 truncate mt-0.5">Заявка</h3>
+        </div>
+        <button onclick="closeTicketModal()" class="p-2 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-700 transition-colors shrink-0" aria-label="Закрыть">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <!-- Содержимое модалки -->
+      <div id="modalBody" class="p-5 overflow-y-auto space-y-4 flex-1"></div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- МОДАЛЬНОЕ ОКНО: ДОБАВИТЬ ЗАЯВКУ ВРУЧНУЮ / СКРИНШОТОМ                  -->
+  <!-- ===================================================================== -->
+  <div id="addTicketModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full sm:max-w-lg max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-fade-in">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
+        <h3 class="text-lg font-bold text-slate-900">Добавить заявку</h3>
+        <button onclick="closeAddTicketModal()" class="p-2 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-700 transition-colors" aria-label="Закрыть">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="addTicketForm" onsubmit="submitManualTicket(event)" class="p-5 overflow-y-auto space-y-4 flex-1">
+        <!-- Заголовок -->
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1">Заголовок (необязательно)</label>
+          <input type="text" id="addCustomTitle" placeholder="Например: 3 подъезд, дверь или имя мастера"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm" />
+        </div>
+
+        <!-- Загрузка скриншота -->
+        <div>
+          <label class="block text-sm font-semibold text-slate-700 mb-1">Скриншот заявки (необязательно)</label>
+          <label class="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-300 rounded-2xl cursor-pointer hover:bg-slate-50 transition-colors">
+            <svg class="w-8 h-8 text-slate-400 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+            <span class="text-sm font-medium text-blue-600">Выбрать скриншот из галереи</span>
+            <span class="text-xs text-slate-400 mt-0.5">Сжатие выполнится автоматически</span>
+            <input type="file" id="addScreenshotInput" accept="image/*" class="hidden" onchange="handleAddScreenshot(event)" />
+          </label>
+          <div id="addScreenshotPreviewWrap" class="hidden mt-3 relative">
+            <img id="addScreenshotPreview" src="" alt="Скриншот" class="w-full max-h-48 object-contain rounded-xl border border-slate-200 bg-slate-50" />
+            <button type="button" onclick="clearAddScreenshot()" class="absolute top-2 right-2 bg-rose-600 text-white rounded-full p-1.5 shadow-md hover:bg-rose-700" aria-label="Удалить скриншот">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Разделитель -->
+        <div class="relative py-1">
+          <div class="absolute inset-0 flex items-center"><div class="w-full border-t border-slate-200"></div></div>
+          <div class="relative flex justify-center"><span class="bg-white px-3 text-xs font-medium text-slate-400 uppercase">текстовые поля (необязательно)</span></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Адрес</label>
+            <input type="text" id="addAddress" placeholder="Иркутск Университетский ..."
+              class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Телефон</label>
+            <input type="tel" id="addPhone" placeholder="89..."
+              class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Номер заявки</label>
+            <input type="text" id="addNumber" placeholder="173500"
+              class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Приоритет</label>
+            <select id="addPriority" class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white">
+              <option value="Текущее Событие">Текущее Событие</option>
+              <option value="Срочная">Срочная</option>
+              <option value="Аварийная">Аварийная</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Проблема</label>
+          <textarea id="addProblem" rows="2" placeholder="Описание проблемы..."
+            class="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm"></textarea>
+        </div>
+
+        <div class="pt-2 flex gap-2">
+          <button type="button" onclick="closeAddTicketModal()" class="flex-1 py-3 rounded-xl border border-slate-300 text-slate-700 font-semibold text-sm hover:bg-slate-50">
+            Отмена
+          </button>
+          <button type="submit" id="addTicketSubmitBtn" class="flex-1 py-3 rounded-xl bg-blue-600 text-white font-semibold text-sm hover:bg-blue-700 shadow-sm disabled:opacity-60 flex items-center justify-center gap-2">
+            <span>Добавить в работу</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- МОДАЛЬНОЕ ОКНО ПОДТВЕРЖДЕНИЯ (ВМЕСТО confirm())                       -->
+  <!-- ===================================================================== -->
+  <div id="confirmModal" class="fixed inset-0 z-[60] hidden bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-2xl shadow-2xl p-5 animate-fade-in">
+      <h4 id="confirmTitle" class="text-lg font-bold text-slate-900">Подтверждение</h4>
+      <p id="confirmMessage" class="text-sm text-slate-600 mt-1.5"></p>
+      <div class="mt-5 flex gap-2 justify-end">
+        <button onclick="closeConfirmModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-sm hover:bg-slate-50">
+          Отмена
+        </button>
+        <button id="confirmOkBtn" class="px-4 py-2.5 rounded-xl bg-rose-600 text-white font-semibold text-sm hover:bg-rose-700">
+          Подтвердить
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- ПОЛНОЭКРАННЫЙ ПРОСМОТР ФОТО (LIGHTBOX)                                -->
+  <!-- ===================================================================== -->
+  <div id="lightbox" onclick="closeLightbox()" class="fixed inset-0 z-[70] hidden bg-black/95 flex items-center justify-center p-3">
+    <button onclick="closeLightbox()" class="absolute top-4 right-4 bg-white/15 hover:bg-white/25 text-white p-2.5 rounded-full backdrop-blur-sm" aria-label="Закрыть фото">
+      <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+    </button>
+    <img id="lightboxImg" src="" alt="Просмотр фото" class="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl" onclick="event.stopPropagation()" />
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- ГЛОБАЛЬНЫЙ ИНДИКАТОР ЗАГРУЗКИ (ДЛЯ EXCEL И ФОТО)                      -->
+  <!-- ===================================================================== -->
+  <div id="globalLoader" class="fixed inset-0 z-[75] hidden bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl px-6 py-5 flex items-center gap-3.5 max-w-xs w-full">
+      <svg class="w-6 h-6 animate-spin text-blue-600 shrink-0" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+      </svg>
+      <span id="globalLoaderText" class="text-sm font-semibold text-slate-800">Загрузка...</span>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- TOAST-УВЕДОМЛЕНИЯ                                                     -->
+  <!-- ===================================================================== -->
+  <div id="toastContainer" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] pointer-events-none flex flex-col gap-2 items-center w-[92%] max-w-md"></div>
+
+  <script>
+    // =========================================================================
+    // ПОДКЛЮЧЕНИЕ К SUPABASE
+    // =========================================================================
+    const SUPABASE_URL = 'https://yrhskfmstoxqvgksvaus.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_Ddjwix4k01o1xhycuusrXg_wbXFVMkf';
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    // =========================================================================
+    // КОНСТАНТЫ ДАТ И СОСТОЯНИЕ ПРИЛОЖЕНИЯ
+    // =========================================================================
+    const MONTHS_NOM = [
+      'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+      'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'
+    ];
+    const MONTHS_GEN = [
+      'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+      'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
+    ];
+    const WEEKDAYS_FULL = [
+      'воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'
+    ];
+
+    function getTodayDateStr() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    const TODAY_STR = getTodayDateStr();
+    const todayParts = TODAY_STR.split('-').map(Number);
+
+    let state = {
+      route: 'admin',           // 'master' | 'admin'
+      session: null,            // Supabase Auth session
+      adminScreen: 'calendar',  // 'calendar' | 'day'
+      selectedDate: TODAY_STR,
+      calendarYear: todayParts[0],
+      calendarMonth: todayParts[1] - 1, // 0-based
+      monthSummary: {},         // { 'YYYY-MM-DD': { work: 0, review: 0, archive: 0 } }
+      dayRequests: [],          // Заявки выбранного дня из Supabase
+      adminTab: 'work',         // 'work' | 'review' | 'archive'
+      masterShowArchive: false,
+      loading: false
+    };
+
+    // Временные состояния для модальных окон
+    let activeRequestId = null;
+    // Массив элементов фото мастера: { type: 'url', url } | { type: 'file', file, previewUrl }
+    let draftMasterPhotos = [];
+    let draftScreenshotFile = null;
+    let draftScreenshotPreviewUrl = null;
+    let confirmCallback = null;
+
+    // =========================================================================
+    // ИНИЦИАЛИЗАЦИЯ И МАРШРУТИЗАЦИЯ
+    // =========================================================================
+    async function initApp() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const dateParam = params.get('date');
+
+        // 1. Если в URL есть ?date=YYYY-MM-DD — сразу открываем «Экран мастера» без пароля
+        if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+          state.route = 'master';
+          state.selectedDate = dateParam;
+          await loadDayRequests(dateParam);
+          return;
+        }
+
+        // 2. Иначе проверяем сессию администратора Supabase Auth
+        state.route = 'admin';
+        const { data, error } = await db.auth.getSession();
+        if (error) {
+          console.error('Auth session error:', error);
+        }
+        state.session = data?.session || null;
+
+        if (state.session) {
+          state.adminScreen = 'calendar';
+          await loadMonthSummary(state.calendarYear, state.calendarMonth);
+        } else {
+          render();
+        }
+      } catch (err) {
+        console.error('Ошибка инициализации:', err);
+        showToast('Ошибка подключения к серверу. Обновите страницу.', 'error');
+        render();
+      }
+    }
+
+    // Слушаем изменения авторизации (вход/выход)
+    db.auth.onAuthStateChange((_event, session) => {
+      state.session = session;
+    });
+
+    // Переход со страницы мастера к входу администратора
+    function goToAdminFromMaster() {
+      const cleanUrl = window.location.origin + window.location.pathname;
+      window.location.href = cleanUrl;
+    }
+
+    // =========================================================================
+    // ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ (ДАТЫ, ТЕКСТ, UI)
+    // =========================================================================
+    function formatDateLong(dateStr, includeYear = true) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      const dayName = WEEKDAYS_FULL[dt.getDay()];
+      return includeYear
+        ? `${d} ${MONTHS_GEN[m - 1]} ${y}, ${dayName}`
+        : `${d} ${MONTHS_GEN[m - 1]}, ${dayName}`;
+    }
+
+    function formatDateDMY(dateStr) {
+      const [y, m, d] = dateStr.split('-');
+      return `${d}.${m}.${y}`;
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function isUrgentPriority(priority) {
+      if (!priority) return false;
+      return /срочн|аварийн|высок/i.test(priority);
+    }
+
+    function cleanPhoneForTel(phone) {
+      if (!phone) return '';
+      return String(phone).replace(/[^\d+]/g, '');
+    }
+
+    function formatReqHeader(req) {
+      if (req.req_num && req.req_date) {
+        return `Заявка № ${req.req_num} от ${req.req_date}`;
+      }
+      if (req.req_num) {
+        return `Заявка № ${req.req_num}`;
+      }
+      return `Заявка от ${formatDateDMY(req.work_date || state.selectedDate)}`;
+    }
+
+    function getPhotosArray(req) {
+      if (!req || !req.photos) return [];
+      return Array.isArray(req.photos) ? req.photos.filter(Boolean) : [];
+    }
+
+    function showGlobalLoader(text = 'Загрузка...') {
+      document.getElementById('globalLoaderText').textContent = text;
+      document.getElementById('globalLoader').classList.remove('hidden');
+    }
+
+    function hideGlobalLoader() {
+      document.getElementById('globalLoader').classList.add('hidden');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      const colors = {
+        info: 'bg-slate-900 text-white',
+        success: 'bg-emerald-600 text-white',
+        error: 'bg-rose-600 text-white',
+        warning: 'bg-amber-600 text-white'
+      };
+      el.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-sm font-medium text-center animate-fade-in pointer-events-auto`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 260);
+      }, 3500);
+    }
+
+    function openConfirmModal(title, message, onConfirm) {
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMessage').textContent = message;
+      confirmCallback = onConfirm;
+      document.getElementById('confirmOkBtn').onclick = () => {
+        const cb = confirmCallback;
+        closeConfirmModal();
+        if (cb) cb();
+      };
+      document.getElementById('confirmModal').classList.remove('hidden');
+    }
+
+    function closeConfirmModal() {
+      document.getElementById('confirmModal').classList.add('hidden');
+      confirmCallback = null;
+    }
+
+    function getDailyMasterUrl(workDate) {
+      return `${window.location.origin}${window.location.pathname}?date=${workDate}`;
+    }
+
+    function copyDailyLink(workDate) {
+      const link = getDailyMasterUrl(workDate);
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          showToast('Ссылка дня скопирована в буфер обмена', 'success');
+          return;
+        }
+      } catch (e) {
+        // fallback ниже
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link)
+          .then(() => showToast('Ссылка дня скопирована в буфер обмена', 'success'))
+          .catch(() => showToast(`Ссылка: ${link}`, 'info'));
+      } else {
+        showToast(`Ссылка: ${link}`, 'info');
+      }
+    }
+
+    // =========================================================================
+    // СЖАТИЕ ИЗОБРАЖЕНИЙ И ЗАГРУЗКА В SUPABASE STORAGE ('photos')
+    // =========================================================================
+    function compressImageToBlob(file, maxSide = 1280, quality = 0.75) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('Не удалось декодировать изображение'));
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              if (w > h) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            canvas.toBlob(
+              (blob) => {
+                if (!blob) return reject(new Error('Ошибка сжатия изображения'));
+                resolve(blob);
+              },
+              'image/jpeg',
+              quality
+            );
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function uploadImageToStorage(file, folder = 'uploads') {
+      const compressedBlob = await compressImageToBlob(file, 1280, 0.75);
+      const uniqueName = `${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 9)}.jpg`;
+
+      const { error: uploadError } = await db.storage
+        .from('photos')
+        .upload(uniqueName, compressedBlob, {
+          contentType: 'image/jpeg',
+          cacheControl: '3600',
+          upsert: false
+        });
+
+      if (uploadError) {
+        throw new Error(`Ошибка загрузки фото: ${uploadError.message}`);
+      }
+
+      const { data: pubData } = db.storage.from('photos').getPublicUrl(uniqueName);
+      if (!pubData || !pubData.publicUrl) {
+        throw new Error('Не удалось получить публичную ссылку на фото');
+      }
+      return pubData.publicUrl;
+    }
+
+    // =========================================================================
+    // РАБОТА С БАЗОЙ ДАННЫХ SUPABASE (ЧТЕНИЕ)
+    // =========================================================================
+    async function loadMonthSummary(year, month) {
+      state.loading = true;
+      render();
+      try {
+        const mm = String(month + 1).padStart(2, '0');
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const startStr = `${year}-${mm}-01`;
+        const endStr = `${year}-${mm}-${String(daysInMonth).padStart(2, '0')}`;
+
+        const { data, error } = await db
+          .from('requests')
+          .select('work_date, status')
+          .gte('work_date', startStr)
+          .lte('work_date', endStr);
+
+        if (error) throw error;
+
+        const summary = {};
+        for (const row of (data || [])) {
+          const d = row.work_date;
+          if (!summary[d]) summary[d] = { work: 0, review: 0, archive: 0 };
+          if (row.status === 'work' || row.status === 'rework') {
+            summary[d].work++;
+          } else if (row.status === 'review') {
+            summary[d].review++;
+          } else if (row.status === 'archive') {
+            summary[d].archive++;
+          }
+        }
+        state.monthSummary = summary;
+      } catch (err) {
+        console.error('Ошибка загрузки сводки месяца:', err);
+        showToast('Не удалось загрузить календарь: ' + (err.message || 'ошибка сети'), 'error');
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+
+    async function loadDayRequests(workDate, silent = false) {
+      if (!silent) {
+        state.loading = true;
+        render();
+      }
+      try {
+        const { data, error } = await db
+          .from('requests')
+          .select('*')
+          .eq('work_date', workDate)
+          .order('created_at', { ascending: true });
+
+        if (error) throw error;
+        state.dayRequests = data || [];
+      } catch (err) {
+        console.error('Ошибка загрузки заявок дня:', err);
+        showToast('Не удалось загрузить заявки: ' + (err.message || 'ошибка сети'), 'error');
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+
+    // =========================================================================
+    // АВТОРИЗАЦИЯ АДМИНИСТРАТОРА (SUPABASE AUTH)
+    // =========================================================================
+    async function handleAdminLogin(e) {
+      e.preventDefault();
+      const email = document.getElementById('loginEmail').value.trim();
+      const password = document.getElementById('loginPassword').value;
+      const btn = document.getElementById('loginSubmitBtn');
+
+      if (!email || !password) {
+        showToast('Введите email и пароль', 'warning');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.innerHTML = `<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Вход...</span>`;
+
+      try {
+        const { data, error } = await db.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        state.session = data.session;
+        state.adminScreen = 'calendar';
+        showToast('Вход выполнен успешно', 'success');
+        await loadMonthSummary(state.calendarYear, state.calendarMonth);
+      } catch (err) {
+        console.error('Login error:', err);
+        showToast('Неверный email или пароль', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Войти';
+      }
+    }
+
+    async function handleAdminLogout() {
+      try {
+        await db.auth.signOut();
+        state.session = null;
+        state.adminScreen = 'calendar';
+        state.dayRequests = [];
+        showToast('Вы вышли из кабинета', 'info');
+        render();
+      } catch (err) {
+        showToast('Ошибка при выходе', 'error');
+      }
+    }
+
+    // =========================================================================
+    // НАВИГАЦИЯ ПО КАЛЕНДАРЮ И ДНЯМ
+    // =========================================================================
+    async function changeCalendarMonth(delta) {
+      state.calendarMonth += delta;
+      if (state.calendarMonth < 0) {
+        state.calendarMonth = 11;
+        state.calendarYear--;
+      } else if (state.calendarMonth > 11) {
+        state.calendarMonth = 0;
+        state.calendarYear++;
+      }
+      await loadMonthSummary(state.calendarYear, state.calendarMonth);
+    }
+
+    async function goToTodayCalendar() {
+      const [y, m] = getTodayDateStr().split('-').map(Number);
+      state.calendarYear = y;
+      state.calendarMonth = m - 1;
+      await loadMonthSummary(state.calendarYear, state.calendarMonth);
+    }
+
+    async function openAdminDay(dateStr) {
+      state.selectedDate = dateStr;
+      state.adminScreen = 'day';
+      state.adminTab = 'work';
+      await loadDayRequests(dateStr);
+    }
+
+    async function backToCalendar() {
+      state.adminScreen = 'calendar';
+      await loadMonthSummary(state.calendarYear, state.calendarMonth);
+    }
+
+    function setAdminTab(tab) {
+      state.adminTab = tab;
+      render();
+    }
+
+    function toggleMasterArchive() {
+      state.masterShowArchive = !state.masterShowArchive;
+      render();
+    }
+
+    // =========================================================================
+    // ПАРСЕР EXCEL (.xls / .xlsx) ЧЕРЕЗ SHEETJS
+    // =========================================================================
+    function triggerExcelUpload() {
+      const input = document.getElementById('excelFileInput');
+      input.value = '';
+      input.click();
+    }
+
+    function formatExcelDateValue(val) {
+      if (val === null || val === undefined || val === '') return '';
+      if (typeof val === 'number' && val > 20000 && val < 90000) {
+        const utcDays = Math.floor(val - 25569);
+        const date = new Date(utcDays * 86400 * 1000);
+        const dd = String(date.getUTCDate()).padStart(2, '0');
+        const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = date.getUTCFullYear();
+        return `${dd}.${mm}.${yyyy}`;
+      }
+      return String(val).trim();
+    }
+
+    function formatExcelPhone(val) {
+      if (val === null || val === undefined || val === '') return '';
+      if (typeof val === 'number') {
+        return Math.round(val).toString();
+      }
+      let str = String(val).trim();
+      // Если научная нотация (например, 8.95263E+10)
+      if (/^[\d.,]+[eE][+-]?\d+$/.test(str)) {
+        const num = Number(str.replace(',', '.'));
+        if (!isNaN(num)) return Math.round(num).toString();
+      }
+      return str.replace(/\.0+$/, '').replace(/[^\d+\-() ]/g, '').trim();
+    }
+
+    function findRightCellValue(row, labelRegex, stopRegex) {
+      for (let c = 0; c < row.length; c++) {
+        const cellText = String(row[c] ?? '').trim();
+        if (!cellText) continue;
+        if (labelRegex.test(cellText)) {
+          const afterColon = cellText.replace(labelRegex, '').trim();
+          if (afterColon.length > 0) {
+            return afterColon;
+          }
+          for (let k = c + 1; k < row.length; k++) {
+            const val = row[k];
+            const valStr = String(val ?? '').trim();
+            if (!valStr) continue;
+            if (stopRegex && stopRegex.test(valStr)) return '';
+            return val;
+          }
+        }
+      }
+      return '';
+    }
+
+    function parseTicketsFromSheetRows(rows, workDate) {
+      const blocks = [];
+      let currentBlock = [];
+      let blockHasTicketHeader = false;
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const rowJoined = row.map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
+        if (!rowJoined) continue;
+
+        const isCutLine = /Линия\s+отреза/i.test(rowJoined);
+        const isContactHeader = /Контактный\s+телефон/i.test(rowJoined);
+        const isTicketHeader = /Заявка\s*№/i.test(rowJoined);
+
+        if (isCutLine) {
+          if (currentBlock.length > 0) {
+            blocks.push(currentBlock);
+            currentBlock = [];
+            blockHasTicketHeader = false;
+          }
+          continue;
+        }
+
+        if ((isContactHeader || isTicketHeader) && blockHasTicketHeader) {
+          blocks.push(currentBlock);
+          currentBlock = [];
+          blockHasTicketHeader = false;
+        }
+
+        currentBlock.push(row);
+        if (isTicketHeader) {
+          blockHasTicketHeader = true;
+        }
+      }
+
+      if (currentBlock.length > 0 && blockHasTicketHeader) {
+        blocks.push(currentBlock);
+      }
+
+      const parsed = [];
+
+      for (const block of blocks) {
+        let req_num = '';
+        let req_date = '';
+        let address = '';
+        let phone = '';
+        let applicant = '';
+        let priority = '';
+        let exec_date = '';
+        let problem = '';
+        let work_type = '';
+
+        for (let r = 0; r < block.length; r++) {
+          const row = block[r];
+          const rowText = row.map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
+
+          // 1) req_num и req_date из «Заявка № 173181 от 26.11.2026 14:19:41»
+          if (!req_num && /Заявка\s*№/i.test(rowText)) {
+            const m = rowText.match(/Заявка\s*№\s*([\dA-Za-zА-Яа-я-]+)(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?))?/i);
+            if (m) {
+              req_num = m[1].trim();
+              req_date = m[2] ? m[2].trim().split(' ')[0] : '';
+            }
+          }
+
+          // 2) address (справа от «Адрес:» до «Время приема:»)
+          if (!address && /Адрес\s*:/i.test(rowText)) {
+            const val = findRightCellValue(row, /Адрес\s*:/i, /Время\s+приема/i);
+            address = String(val ?? '').trim();
+          }
+
+          // 3) phone (справа от «Телефон:» до «Дата выполнения:»)
+          if (!phone && /Телефон\s*:/i.test(rowText)) {
+            const pVal = findRightCellValue(row, /Телефон\s*:/i, /Дата\s+выполнения/i);
+            if (pVal !== '') phone = formatExcelPhone(pVal);
+          }
+
+          // 6) exec_date (справа от «Дата выполнения:»)
+          if (!exec_date && /Дата\s+выполнения\s*:/i.test(rowText)) {
+            const dVal = findRightCellValue(row, /Дата\s+выполнения\s*:/i, null);
+            if (dVal !== '') exec_date = formatExcelDateValue(dVal);
+          }
+
+          // 4) applicant (справа от «Заявитель:» до «Время выполнения:»)
+          if (!applicant && /Заявитель\s*:/i.test(rowText)) {
+            const val = findRightCellValue(row, /Заявитель\s*:/i, /Время\s+выполнения/i);
+            applicant = String(val ?? '').trim();
+          }
+
+          // 5) priority (справа от «Приоритет:» до «Срок по регламенту:»)
+          if (!priority && /Приоритет\s*:/i.test(rowText)) {
+            const val = findRightCellValue(row, /Приоритет\s*:/i, /Срок\s+по\s+регламенту/i);
+            priority = String(val ?? '').trim();
+          }
+
+          // 7) problem (справа от «Проблема:», включая перенос на следующую строку)
+          if (!problem && /Проблема\s*:/i.test(rowText)) {
+            const val = findRightCellValue(row, /Проблема\s*:/i, null);
+            problem = String(val ?? '').trim();
+            if (r + 1 < block.length) {
+              const nextRowText = block[r + 1].map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
+              if (
+                nextRowText &&
+                !/Вид\s+работ|Система\s+работ|Дата\s+исполнения|Исполнитель|Подпись|Сальдо|Код\s+домофона/i.test(nextRowText)
+              ) {
+                problem = problem ? `${problem} ${nextRowText}` : nextRowText;
+              }
+            }
+          }
+
+          // 8) work_type (под заголовком «Вид работ / описание»)
+          if (!work_type && /Вид\s+работ/i.test(rowText)) {
+            let colIdx = -1;
+            for (let c = 0; c < row.length; c++) {
+              if (/Вид\s+работ/i.test(String(row[c] ?? ''))) {
+                colIdx = c;
+                break;
+              }
+            }
+            if (colIdx !== -1) {
+              for (let nr = r + 1; nr < Math.min(block.length, r + 4); nr++) {
+                const nextRow = block[nr];
+                let candidate = String(nextRow[colIdx] ?? '').trim();
+                if (!candidate) {
+                  for (let offset = -1; offset <= 2; offset++) {
+                    const idx = colIdx + offset;
+                    if (idx >= 0 && idx < nextRow.length) {
+                      const txt = String(nextRow[idx] ?? '').trim();
+                      if (txt && !/^\d+$/.test(txt) && !/Подпись|Оценка|Исполнитель/i.test(txt)) {
+                        candidate = txt;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (candidate && !/Подпись|Исполнитель|Дата\s+факт/i.test(candidate)) {
+                  work_type = candidate;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        if (req_num || address || problem) {
+          parsed.push({
+            work_date: workDate,
+            req_num: req_num || '',
+            req_date: req_date || formatDateDMY(workDate),
+            title: '',
+            address: address || '',
+            phone: phone || '',
+            applicant: applicant || '',
+            priority: priority || 'Текущее Событие',
+            exec_date: exec_date || formatDateDMY(workDate),
+            problem: problem || '',
+            work_type: work_type || '',
+            screenshot_url: null,
+            status: 'work',
+            is_new: true,
+            master_comment: '',
+            admin_comment: '',
+            photos: []
+          });
+        }
+      }
+
+      return parsed;
+    }
+
+    function handleExcelUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      showGlobalLoader('Разбор Excel и загрузка в базу...');
+
+      const reader = new FileReader();
+      reader.onerror = () => {
+        hideGlobalLoader();
+        showToast('Не удалось прочитать файл', 'error');
+      };
+      reader.onload = async (e) => {
+        try {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: 'array' });
+          const firstSheetName = workbook.SheetNames[0];
+          const sheet = workbook.Sheets[firstSheetName];
+          const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+          const parsed = parseTicketsFromSheetRows(rows, state.selectedDate);
+          if (parsed.length === 0) {
+            hideGlobalLoader();
+            showToast('Заявки в файле не найдены. Проверьте формат.', 'warning');
+            return;
+          }
+
+          // Получаем существующие req_num за эту дату из Supabase
+          const { data: existingRows, error: fetchErr } = await db
+            .from('requests')
+            .select('req_num')
+            .eq('work_date', state.selectedDate);
+
+          if (fetchErr) throw fetchErr;
+
+          const existingNums = new Set(
+            (existingRows || [])
+              .map((r) => String(r.req_num || '').trim())
+              .filter(Boolean)
+          );
+
+          const toInsert = [];
+          let skippedCount = 0;
+
+          for (const item of parsed) {
+            const num = String(item.req_num || '').trim();
+            if (num && existingNums.has(num)) {
+              skippedCount++;
+            } else {
+              if (num) existingNums.add(num);
+              toInsert.push(item);
+            }
+          }
+
+          if (toInsert.length > 0) {
+            const { error: insertErr } = await db
+              .from('requests')
+              .insert(toInsert);
+            if (insertErr) throw insertErr;
+          }
+
+          await loadDayRequests(state.selectedDate, true);
+          state.adminTab = 'work';
+          render();
+
+          if (toInsert.length > 0 && skippedCount > 0) {
+            showToast(`Добавлено новых заявок: ${toInsert.length}, пропущено дублей: ${skippedCount}`, 'success');
+          } else if (toInsert.length > 0) {
+            showToast(`Добавлено новых заявок: ${toInsert.length}`, 'success');
+          } else {
+            showToast(`Новых заявок нет (все ${skippedCount} уже загружены)`, 'info');
+          }
+        } catch (err) {
+          console.error('Ошибка загрузки Excel:', err);
+          showToast('Ошибка загрузки Excel: ' + (err.message || 'проверьте файл'), 'error');
+        } finally {
+          hideGlobalLoader();
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    // =========================================================================
+    // ДОБАВЛЕНИЕ ЗАЯВКИ ВРУЧНУЮ / СКРИНШОТОМ (АДМИН)
+    // =========================================================================
+    function openAddTicketModal() {
+      document.getElementById('addTicketForm').reset();
+      clearAddScreenshot();
+      document.getElementById('addTicketModal').classList.remove('hidden');
+    }
+
+    function closeAddTicketModal() {
+      clearAddScreenshot();
+      document.getElementById('addTicketModal').classList.add('hidden');
+    }
+
+    function handleAddScreenshot(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      clearAddScreenshot();
+      draftScreenshotFile = file;
+      draftScreenshotPreviewUrl = URL.createObjectURL(file);
+      document.getElementById('addScreenshotPreview').src = draftScreenshotPreviewUrl;
+      document.getElementById('addScreenshotPreviewWrap').classList.remove('hidden');
+    }
+
+    function clearAddScreenshot() {
+      if (draftScreenshotPreviewUrl) {
+        URL.revokeObjectURL(draftScreenshotPreviewUrl);
+      }
+      draftScreenshotFile = null;
+      draftScreenshotPreviewUrl = null;
+      const inp = document.getElementById('addScreenshotInput');
+      if (inp) inp.value = '';
+      const wrap = document.getElementById('addScreenshotPreviewWrap');
+      if (wrap) wrap.classList.add('hidden');
+      const img = document.getElementById('addScreenshotPreview');
+      if (img) img.src = '';
+    }
+
+    async function submitManualTicket(e) {
+      e.preventDefault();
+      const title = document.getElementById('addCustomTitle').value.trim();
+      const address = document.getElementById('addAddress').value.trim();
+      const phone = document.getElementById('addPhone').value.trim();
+      const req_num = document.getElementById('addNumber').value.trim();
+      const priority = document.getElementById('addPriority').value;
+      const problem = document.getElementById('addProblem').value.trim();
+
+      if (!draftScreenshotFile && !title && !address && !problem) {
+        showToast('Загрузите скриншот или заполните заголовок / адрес / проблему', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('addTicketSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = 'Сохранение...';
+
+      try {
+        let screenshotUrl = null;
+        if (draftScreenshotFile) {
+          showGlobalLoader('Сжатие и загрузка скриншота...');
+          screenshotUrl = await uploadImageToStorage(draftScreenshotFile, `screens/${state.selectedDate}`);
+        }
+
+        const payload = {
+          work_date: state.selectedDate,
+          req_num: req_num,
+          req_date: formatDateDMY(state.selectedDate),
+          title: title,
+          address: address || (screenshotUrl ? 'См. скриншот заявки' : ''),
+          phone: phone,
+          applicant: '',
+          priority: priority,
+          exec_date: formatDateDMY(state.selectedDate),
+          problem: problem,
+          work_type: '',
+          screenshot_url: screenshotUrl,
+          status: 'work',
+          is_new: true,
+          master_comment: '',
+          admin_comment: '',
+          photos: []
+        };
+
+        const { error } = await db.from('requests').insert([payload]);
+        if (error) throw error;
+
+        closeAddTicketModal();
+        state.adminTab = 'work';
+        await loadDayRequests(state.selectedDate, true);
+        showToast('Заявка добавлена в работу', 'success');
+      } catch (err) {
+        console.error('Ошибка добавления заявки:', err);
+        showToast('Ошибка сохранения: ' + (err.message || 'попробуйте снова'), 'error');
+      } finally {
+        hideGlobalLoader();
+        btn.disabled = false;
+        btn.textContent = 'Добавить в работу';
+      }
+    }
+
+    // =========================================================================
+    // МОДАЛЬНОЕ ОКНО ПРОСМОТРА И ОБРАБОТКИ ЗАЯВКИ
+    // =========================================================================
+    function findRequestById(id) {
+      return state.dayRequests.find((r) => r.id === id) || null;
+    }
+
+    function openTicketModal(id) {
+      const req = findRequestById(id);
+      if (!req) return;
+      activeRequestId = id;
+      // Очищаем старые objectURL если были
+      cleanupDraftMasterPhotos();
+      draftMasterPhotos = getPhotosArray(req).map((url) => ({ type: 'url', url }));
+      renderTicketModal();
+      document.getElementById('ticketModal').classList.remove('hidden');
+    }
+
+    function cleanupDraftMasterPhotos() {
+      for (const item of draftMasterPhotos) {
+        if (item.type === 'file' && item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+      draftMasterPhotos = [];
+    }
+
+    function closeTicketModal() {
+      document.getElementById('ticketModal').classList.add('hidden');
+      activeRequestId = null;
+      cleanupDraftMasterPhotos();
+    }
+
+    function renderTicketModal() {
+      const req = findRequestById(activeRequestId);
+      if (!req) return;
+
+      const isAdmin = state.route === 'admin';
+      const titleText = req.title || req.address || formatReqHeader(req);
+      document.getElementById('modalTicketTitle').textContent = titleText;
+
+      // Бейджи в шапке
+      const badges = [];
+      if (req.status === 'rework') {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-700">На доработке</span>`);
+      } else if (req.status === 'work') {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-700">В работе</span>`);
+      } else if (req.status === 'review') {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">На проверке</span>`);
+      } else if (req.status === 'archive') {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">В архиве</span>`);
+      }
+
+      if (req.is_new) {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-600 text-white">Новая</span>`);
+      }
+      if (isUrgentPriority(req.priority)) {
+        badges.push(`<span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-600 text-white">${escapeHtml(req.priority)}</span>`);
+      }
+      document.getElementById('modalHeaderBadges').innerHTML = badges.join('');
+
+      let html = '';
+
+      // 1. Яркий красный блок «На доработку» с комментарием админа
+      if (req.status === 'rework' && req.admin_comment) {
+        html += `
+          <div class="bg-rose-50 border-2 border-rose-400 rounded-2xl p-4">
+            <div class="flex items-center gap-2 text-rose-800 font-bold text-sm mb-1">
+              <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+              <span>На доработку</span>
+            </div>
+            <p class="text-sm text-rose-900 font-semibold">${escapeHtml(req.admin_comment)}</p>
+          </div>
+        `;
+      }
+
+      // 2. Редактирование заголовка (только для Админа)
+      if (isAdmin) {
+        html += `
+          <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+            <label class="block text-xs font-semibold text-slate-500 mb-1.5">Заголовок заявки (для быстрого поиска)</label>
+            <div class="flex gap-2">
+              <input type="text" id="editCustomTitleInput" value="${escapeHtml(req.title || '')}"
+                placeholder="Например: Подъезд 3 / Фамилия мастера"
+                class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none" />
+              <button onclick="saveCustomTitle('${req.id}')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold shrink-0">
+                Сохранить
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      // 3. Скриншот заявки (если есть)
+      if (req.screenshot_url) {
+        const safeUrl = escapeHtml(req.screenshot_url);
+        html += `
+          <div class="space-y-1.5">
+            <div class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Скриншот заявки (нажмите, чтобы увеличить)</div>
+            <img src="${safeUrl}" alt="Скриншот заявки" onclick="openLightbox('${safeUrl}')"
+              class="w-full max-h-80 object-contain rounded-2xl border border-slate-200 bg-slate-50 cursor-zoom-in" />
+          </div>
+        `;
+      }
+
+      // 4. 8 структурированных полей карточки
+      const phoneClean = cleanPhoneForTel(req.phone);
+      html += `
+        <div class="bg-slate-50 rounded-2xl border border-slate-200 divide-y divide-slate-200/80 overflow-hidden text-sm">
+          <div class="px-4 py-2.5 flex justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Заявка</span>
+            <span class="font-bold text-slate-900 text-right">${escapeHtml(formatReqHeader(req))}</span>
+          </div>
+          ${req.address ? `
+          <div class="px-4 py-2.5 flex justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Адрес</span>
+            <span class="font-semibold text-slate-900 text-right">${escapeHtml(req.address)}</span>
+          </div>` : ''}
+          ${req.phone ? `
+          <div class="px-4 py-2.5 flex items-center justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Телефон</span>
+            <a href="tel:${escapeHtml(phoneClean)}" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs transition-colors">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
+              <span>${escapeHtml(req.phone)}</span>
+            </a>
+          </div>` : ''}
+          ${req.applicant ? `
+          <div class="px-4 py-2.5 flex justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Заявитель</span>
+            <span class="font-medium text-slate-900 text-right">${escapeHtml(req.applicant)}</span>
+          </div>` : ''}
+          ${req.priority ? `
+          <div class="px-4 py-2.5 flex justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Приоритет</span>
+            <span class="font-semibold ${isUrgentPriority(req.priority) ? 'text-rose-600' : 'text-slate-900'} text-right">${escapeHtml(req.priority)}</span>
+          </div>` : ''}
+          ${req.exec_date ? `
+          <div class="px-4 py-2.5 flex justify-between gap-3">
+            <span class="text-slate-500 shrink-0">Дата выполнения</span>
+            <span class="font-medium text-slate-900 text-right">${escapeHtml(req.exec_date)}</span>
+          </div>` : ''}
+          ${req.problem ? `
+          <div class="px-4 py-3 bg-white">
+            <div class="text-xs font-semibold text-slate-400 uppercase mb-1">Проблема</div>
+            <div class="text-slate-900 font-medium leading-snug">${escapeHtml(req.problem)}</div>
+          </div>` : ''}
+          ${req.work_type ? `
+          <div class="px-4 py-3 bg-white">
+            <div class="text-xs font-semibold text-slate-400 uppercase mb-1">Вид работ / описание</div>
+            <div class="text-slate-800 leading-snug">${escapeHtml(req.work_type)}</div>
+          </div>` : ''}
+        </div>
+      `;
+
+      // 5. БЛОК МАСТЕРА: ЗАГРУЗКА ФОТО (ДО 6 ШТ.), КОММЕНТАРИЙ, КНОПКА «ГОТОВО»
+      if (!isAdmin) {
+        if (req.status === 'work' || req.status === 'rework') {
+          html += `
+            <div class="border-t border-slate-200 pt-4 space-y-4">
+              <div>
+                <div class="flex items-center justify-between mb-2">
+                  <span class="text-sm font-bold text-slate-900">Фото отчёта</span>
+                  <span class="text-xs font-bold px-2.5 py-1 rounded-full ${draftMasterPhotos.length >= 6 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'}">
+                    ${draftMasterPhotos.length} / 6
+                  </span>
+                </div>
+
+                ${draftMasterPhotos.length > 0 ? `
+                <div class="grid grid-cols-3 gap-2.5 mb-3">
+                  ${draftMasterPhotos.map((item, idx) => {
+                    const src = item.type === 'url' ? item.url : item.previewUrl;
+                    return `
+                      <div class="relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                        <img src="${escapeHtml(src)}" onclick="openLightbox('${escapeHtml(src)}')" class="w-full h-full object-cover cursor-zoom-in" alt="Фото ${idx + 1}" />
+                        <button type="button" onclick="removeMasterDraftPhoto(${idx})"
+                          class="absolute top-1.5 right-1.5 bg-slate-900/80 hover:bg-rose-600 text-white rounded-full w-6 h-6 flex items-center justify-center text-sm font-bold shadow" aria-label="Удалить фото">
+                          ×
+                        </button>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>` : ''}
+
+                ${draftMasterPhotos.length < 6 ? `
+                <label class="flex items-center justify-center gap-2 w-full py-3.5 px-4 rounded-2xl border-2 border-dashed border-blue-300 bg-blue-50/60 hover:bg-blue-50 text-blue-700 font-semibold text-sm cursor-pointer transition-colors">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                  <span>Выбрать фото (ещё до ${6 - draftMasterPhotos.length} шт.)</span>
+                  <input type="file" accept="image/*" multiple class="hidden" onchange="handleMasterPhotosSelect(event)" />
+                </label>` : ''}
+              </div>
+
+              <div>
+                <label class="block text-sm font-bold text-slate-900 mb-1.5">Комментарий</label>
+                <textarea id="masterCommentInput" rows="3" placeholder="Напишите, что сделано или есть ли замечания..."
+                  class="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none text-sm">${escapeHtml(req.master_comment || '')}</textarea>
+              </div>
+
+              <button id="masterDoneBtn" onclick="submitMasterDone('${req.id}')"
+                class="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold text-base shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-60">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                <span>Готово</span>
+              </button>
+            </div>
+          `;
+        } else {
+          html += renderReportPreviewBlock(req, false);
+        }
+      }
+
+      // 6. БЛОК АДМИНИСТРАТОРА: ОТЧЁТ МАСТЕРА, ПРОВЕРКА, УДАЛЕНИЕ
+      if (isAdmin) {
+        const photos = getPhotosArray(req);
+        if (photos.length > 0 || req.master_comment || req.status === 'review' || req.status === 'archive') {
+          html += renderReportPreviewBlock(req, true);
+        }
+
+        if (req.status !== 'archive') {
+          html += `
+            <div class="border-t border-slate-200 pt-4 space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button onclick="approveRequest('${req.id}')"
+                  class="py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md flex items-center justify-center gap-2 transition-colors">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                  <span>ОК — в архив</span>
+                </button>
+                <button onclick="toggleRevisionBox()"
+                  class="py-3.5 px-4 rounded-2xl bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-sm flex items-center justify-center gap-2 transition-colors">
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
+                  <span>На доработку</span>
+                </button>
+              </div>
+
+              <div id="revisionBox" class="hidden bg-rose-50 border border-rose-200 rounded-2xl p-3.5 space-y-2.5 animate-fade-in">
+                <label class="block text-xs font-bold text-rose-800">Комментарий мастеру (что переделать или доснять):</label>
+                <textarea id="revisionCommentInput" rows="2" placeholder="Например: Нет фото крупным планом, поправьте уплотнитель..."
+                  class="w-full px-3 py-2 rounded-xl border border-rose-300 bg-white text-sm focus:ring-2 focus:ring-rose-500 outline-none">${escapeHtml(req.admin_comment || '')}</textarea>
+                <button onclick="sendToRework('${req.id}')"
+                  class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm">
+                  Отправить на доработку
+                </button>
+              </div>
+            </div>
+          `;
+        } else {
+          html += `
+            <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+              <span class="text-sm font-semibold text-emerald-800">Заявка принята и находится в архиве</span>
+              <button onclick="reopenArchivedRequest('${req.id}')" class="text-xs font-bold text-slate-700 hover:text-slate-900 underline shrink-0">
+                Вернуть в работу
+              </button>
+            </div>
+          `;
+        }
+
+        html += `
+          <div class="pt-2 flex justify-end">
+            <button onclick="confirmDeleteRequest('${req.id}')" class="text-xs font-semibold text-rose-600 hover:text-rose-800 px-3 py-2 rounded-xl hover:bg-rose-50 transition-colors">
+              Удалить заявку
+            </button>
+          </div>
+        `;
+      }
+
+      document.getElementById('modalBody').innerHTML = html;
+    }
+
+    function renderReportPreviewBlock(req, isAdmin) {
+      const photos = getPhotosArray(req);
+      return `
+        <div class="border-t border-slate-200 pt-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-bold text-slate-900">Отчёт мастера</span>
+            ${!isAdmin && req.status === 'review' ? `<span class="text-xs font-semibold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">Ожидает проверки</span>` : ''}
+          </div>
+          ${photos.length > 0 ? `
+            <div class="grid grid-cols-3 gap-2">
+              ${photos.map((url, i) => `
+                <img src="${escapeHtml(url)}" onclick="openLightbox('${escapeHtml(url)}')" alt="Фото отчёта ${i + 1}"
+                  class="aspect-square w-full object-cover rounded-xl border border-slate-200 cursor-zoom-in bg-slate-100" />
+              `).join('')}
+            </div>
+          ` : `<div class="text-xs text-slate-400 italic">Фото не прикреплены</div>`}
+          ${req.master_comment ? `
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm text-slate-800">
+              <div class="text-xs font-semibold text-slate-400 mb-0.5">Комментарий мастера:</div>
+              <div class="whitespace-pre-wrap">${escapeHtml(req.master_comment)}</div>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // ДЕЙСТВИЯ МАСТЕРА (ФОТО + ОТПРАВКА «ГОТОВО» В SUPABASE)
+    // =========================================================================
+    function handleMasterPhotosSelect(event) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+
+      const available = 6 - draftMasterPhotos.length;
+      if (available <= 0) {
+        showToast('Максимум 6 фотографий', 'warning');
+        return;
+      }
+
+      const selected = files.slice(0, available);
+      if (files.length > available) {
+        showToast(`Добавлены первые ${available} фото (лимит 6 шт.)`, 'info');
+      }
+
+      // Сохраняем введённый комментарий перед перерисовкой
+      const commentEl = document.getElementById('masterCommentInput');
+      const req = findRequestById(activeRequestId);
+      if (req && commentEl) req.master_comment = commentEl.value;
+
+      for (const file of selected) {
+        draftMasterPhotos.push({
+          type: 'file',
+          file: file,
+          previewUrl: URL.createObjectURL(file)
+        });
+      }
+
+      renderTicketModal();
+    }
+
+    function removeMasterDraftPhoto(idx) {
+      const commentEl = document.getElementById('masterCommentInput');
+      const req = findRequestById(activeRequestId);
+      if (req && commentEl) req.master_comment = commentEl.value;
+
+      const removed = draftMasterPhotos.splice(idx, 1)[0];
+      if (removed && removed.type === 'file' && removed.previewUrl) {
+        URL.revokeObjectURL(removed.previewUrl);
+      }
+      renderTicketModal();
+    }
+
+    async function submitMasterDone(reqId) {
+      const commentEl = document.getElementById('masterCommentInput');
+      const masterComment = commentEl ? commentEl.value.trim() : '';
+      const btn = document.getElementById('masterDoneBtn');
+      if (btn) btn.disabled = true;
+
+      try {
+        const finalPhotoUrls = [];
+        const newFilesCount = draftMasterPhotos.filter((p) => p.type === 'file').length;
+        let uploadedIdx = 0;
+
+        if (newFilesCount > 0) {
+          showGlobalLoader(`Сжатие и загрузка фото (0 / ${newFilesCount})...`);
+        } else {
+          showGlobalLoader('Отправка отчёта...');
+        }
+
+        for (const item of draftMasterPhotos) {
+          if (item.type === 'url') {
+            finalPhotoUrls.push(item.url);
+          } else if (item.type === 'file') {
+            uploadedIdx++;
+            showGlobalLoader(`Сжатие и загрузка фото (${uploadedIdx} / ${newFilesCount})...`);
+            const publicUrl = await uploadImageToStorage(item.file, `reports/${state.selectedDate}`);
+            finalPhotoUrls.push(publicUrl);
+          }
+        }
+
+        showGlobalLoader('Сохранение заявки...');
+        const { error } = await db
+          .from('requests')
+          .update({
+            status: 'review',
+            is_new: false,
+            master_comment: masterComment,
+            photos: finalPhotoUrls,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', reqId);
+
+        if (error) throw error;
+
+        closeTicketModal();
+        await loadDayRequests(state.selectedDate, true);
+        showToast('Готово! Заявка отправлена на проверку.', 'success');
+      } catch (err) {
+        console.error('Ошибка отправки отчёта:', err);
+        showToast('Не удалось отправить отчёт: ' + (err.message || 'проверьте интернет'), 'error');
+        if (btn) btn.disabled = false;
+      } finally {
+        hideGlobalLoader();
+      }
+    }
+
+    // =========================================================================
+    // ДЕЙСТВИЯ АДМИНИСТРАТОРА (ЗАГОЛОВОК, ОК, ДОРАБОТКА, АРХИВ, УДАЛЕНИЕ)
+    // =========================================================================
+    async function saveCustomTitle(reqId) {
+      const val = document.getElementById('editCustomTitleInput').value.trim();
+      try {
+        const { error } = await db
+          .from('requests')
+          .update({ title: val, updated_at: new Date().toISOString() })
+          .eq('id', reqId);
+        if (error) throw error;
+
+        const req = findRequestById(reqId);
+        if (req) req.title = val;
+        renderTicketModal();
+        render();
+        showToast('Заголовок сохранён', 'success');
+      } catch (err) {
+        showToast('Ошибка сохранения заголовка: ' + err.message, 'error');
+      }
+    }
+
+    async function approveRequest(reqId) {
+      showGlobalLoader('Перенос в архив...');
+      try {
+        const { error } = await db
+          .from('requests')
+          .update({
+            status: 'archive',
+            is_new: false,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', reqId);
+        if (error) throw error;
+
+        closeTicketModal();
+        await loadDayRequests(state.selectedDate, true);
+        showToast('Заявка принята (ОК) и перенесена в архив', 'success');
+      } catch (err) {
+        showToast('Ошибка: ' + err.message, 'error');
+      } finally {
+        hideGlobalLoader();
+      }
+    }
+
+    function toggleRevisionBox() {
+      const box = document.getElementById('revisionBox');
+      box.classList.toggle('hidden');
+      if (!box.classList.contains('hidden')) {
+        document.getElementById('revisionCommentInput').focus();
+      }
+    }
+
+    async function sendToRework(reqId) {
+      const comment = document.getElementById('revisionCommentInput').value.trim();
+      if (!comment) {
+        showToast('Напишите комментарий, что нужно доработать', 'warning');
+        return;
+      }
+      showGlobalLoader('Возврат на доработку...');
+      try {
+        const { error } = await db
+          .from('requests')
+          .update({
+            status: 'rework',
+            admin_comment: comment,
+            is_new: false,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', reqId);
+        if (error) throw error;
+
+        closeTicketModal();
+        await loadDayRequests(state.selectedDate, true);
+        showToast('Заявка отправлена мастеру на доработку', 'warning');
+      } catch (err) {
+        showToast('Ошибка: ' + err.message, 'error');
+      } finally {
+        hideGlobalLoader();
+      }
+    }
+
+    async function reopenArchivedRequest(reqId) {
+      showGlobalLoader('Возврат в работу...');
+      try {
+        const { error } = await db
+          .from('requests')
+          .update({
+            status: 'work',
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', reqId);
+        if (error) throw error;
+
+        closeTicketModal();
+        await loadDayRequests(state.selectedDate, true);
+        showToast('Заявка возвращена в работу', 'info');
+      } catch (err) {
+        showToast('Ошибка: ' + err.message, 'error');
+      } finally {
+        hideGlobalLoader();
+      }
+    }
+
+    function confirmDeleteRequest(reqId) {
+      openConfirmModal(
+        'Удалить заявку?',
+        'Заявка будет безвозвратно удалена из базы данных.',
+        async () => {
+          showGlobalLoader('Удаление...');
+          try {
+            const { error } = await db.from('requests').delete().eq('id', reqId);
+            if (error) throw error;
+            closeTicketModal();
+            await loadDayRequests(state.selectedDate, true);
+            showToast('Заявка удалена', 'info');
+          } catch (err) {
+            showToast('Ошибка удаления: ' + err.message, 'error');
+          } finally {
+            hideGlobalLoader();
+          }
+        }
+      );
+    }
+
+    // Lightbox
+    function openLightbox(src) {
+      document.getElementById('lightboxImg').src = src;
+      document.getElementById('lightbox').classList.remove('hidden');
+    }
+
+    function closeLightbox() {
+      document.getElementById('lightbox').classList.add('hidden');
+      document.getElementById('lightboxImg').src = '';
+    }
+
+    // =========================================================================
+    // РЕНДЕРИНГ ЭКРАНОВ
+    // =========================================================================
+    function render() {
+      const root = document.getElementById('appRoot');
+
+      if (state.route === 'master') {
+        root.innerHTML = renderMasterDayView();
+        return;
+      }
+
+      // Кабинет администратора
+      if (!state.session) {
+        root.innerHTML = renderAdminLoginView();
+        return;
+      }
+
+      if (state.adminScreen === 'calendar') {
+        root.innerHTML = renderAdminCalendarView();
+      } else {
+        root.innerHTML = renderAdminDayView();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // ЭКРАН ВХОДА АДМИНИСТРАТОРА
+    // -------------------------------------------------------------------------
+    function renderAdminLoginView() {
+      return `
+        <div class="max-w-sm mx-auto mt-10 sm:mt-16 bg-white rounded-3xl shadow-sm border border-slate-200 p-6 sm:p-7 animate-fade-in">
+          <div class="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center mb-4 shadow-md shadow-blue-600/20">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+          </div>
+          <h1 class="text-xl font-extrabold text-slate-900">Заявки ЖКХ</h1>
+          <p class="text-sm text-slate-500 mt-1">Вход в кабинет администратора</p>
+
+          <form onsubmit="handleAdminLogin(event)" class="mt-5 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Email</label>
+              <input type="email" id="loginEmail" required autocomplete="email" placeholder="admin@zayavki.ru"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm font-medium" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Пароль</label>
+              <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="••••••••"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm font-medium" />
+            </div>
+            <button type="submit" id="loginSubmitBtn"
+              class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md shadow-blue-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-60">
+              Войти
+            </button>
+          </form>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // ГЛАВНЫЙ ЭКРАН АДМИНА: КАЛЕНДАРЬ
+    // -------------------------------------------------------------------------
+    function renderAdminCalendarView() {
+      const year = state.calendarYear;
+      const month = state.calendarMonth;
+      const firstDayOfMonth = new Date(year, month, 1);
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+      let startOffset = firstDayOfMonth.getDay() - 1;
+      if (startOffset < 0) startOffset = 6;
+
+      let cellsHtml = '';
+      for (let i = 0; i < startOffset; i++) {
+        cellsHtml += `<div class="h-20 sm:h-24 rounded-2xl bg-slate-50/50"></div>`;
+      }
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const mm = String(month + 1).padStart(2, '0');
+        const dd = String(day).padStart(2, '0');
+        const dateStr = `${year}-${mm}-${dd}`;
+        const stat = state.monthSummary[dateStr] || { work: 0, review: 0, archive: 0 };
+
+        const total = stat.work + stat.review + stat.archive;
+        const isAllDone = total > 0 && stat.work === 0 && stat.review === 0 && stat.archive > 0;
+        const isToday = dateStr === TODAY_STR;
+
+        let cellBg = 'bg-white hover:bg-blue-50/60 border-slate-200';
+        if (isAllDone) cellBg = 'bg-emerald-50/70 hover:bg-emerald-100/70 border-emerald-200';
+        else if (stat.review > 0) cellBg = 'bg-amber-50/70 hover:bg-amber-100/60 border-amber-200';
+        else if (stat.work > 0) cellBg = 'bg-blue-50/50 hover:bg-blue-100/50 border-blue-200';
+
+        const todayRing = isToday ? 'ring-2 ring-blue-600 ring-offset-1' : '';
+
+        cellsHtml += `
+          <button onclick="openAdminDay('${dateStr}')"
+            class="h-20 sm:h-24 p-1.5 sm:p-2 rounded-2xl border ${cellBg} ${todayRing} flex flex-col justify-between text-left transition-all active:scale-[0.98]">
+            <div class="flex items-center justify-between w-full">
+              <span class="text-sm sm:text-base font-bold ${isToday ? 'text-blue-700' : 'text-slate-800'}">${day}</span>
+              ${isAllDone ? `<span class="text-emerald-600" title="Все заявки закрыты"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg></span>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-1 w-full">
+              ${stat.work > 0 ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] sm:text-xs font-bold bg-blue-600 text-white leading-none" title="В работе">${stat.work}</span>` : ''}
+              ${stat.review > 0 ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] sm:text-xs font-bold bg-amber-500 text-white leading-none" title="На проверке">${stat.review}</span>` : ''}
+              ${stat.archive > 0 ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] sm:text-xs font-bold bg-emerald-600 text-white leading-none" title="В архиве">${stat.archive}</span>` : ''}
+            </div>
+          </button>
+        `;
+      }
+
+      return `
+        <div class="space-y-4 animate-fade-in">
+          <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 sm:p-5">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Заявки ЖКХ</h1>
+                <p class="text-xs sm:text-sm text-slate-500">Выберите день для загрузки заявок или проверки отчётов</p>
+              </div>
+              <button onclick="handleAdminLogout()" class="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors">
+                Выйти
+              </button>
+            </div>
+
+            <!-- Переключатель месяца -->
+            <div class="flex items-center justify-between gap-2 bg-slate-50 p-2 rounded-2xl border border-slate-200 mb-4">
+              <button onclick="changeCalendarMonth(-1)" class="p-2 rounded-xl hover:bg-white hover:shadow-xs text-slate-700 transition-all" aria-label="Предыдущий месяц">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+              </button>
+              <div class="flex items-center gap-2">
+                <span class="text-base sm:text-lg font-bold text-slate-900">${MONTHS_NOM[month]} ${year}</span>
+                <button onclick="goToTodayCalendar()" class="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-700 text-xs font-bold transition-colors">
+                  Сегодня
+                </button>
+              </div>
+              <button onclick="changeCalendarMonth(1)" class="p-2 rounded-xl hover:bg-white hover:shadow-xs text-slate-700 transition-all" aria-label="Следующий месяц">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+
+            ${state.loading ? `
+              <div class="py-16 flex flex-col items-center justify-center text-slate-400 gap-2">
+                <svg class="w-7 h-7 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                </svg>
+                <span class="text-xs font-medium">Загрузка календаря...</span>
+              </div>
+            ` : `
+              <!-- Дни недели -->
+              <div class="grid grid-cols-7 gap-1.5 sm:gap-2 mb-2 text-center text-xs font-bold text-slate-400 uppercase">
+                <div>Пн</div><div>Вт</div><div>Ср</div><div>Чт</div><div>Пт</div><div class="text-rose-400">Сб</div><div class="text-rose-400">Вс</div>
+              </div>
+
+              <!-- Сетка дней -->
+              <div class="grid grid-cols-7 gap-1.5 sm:gap-2">
+                ${cellsHtml}
+              </div>
+            `}
+
+            <!-- Легенда -->
+            <div class="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-blue-600"></span> В работе / доработка</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-amber-500"></span> На проверке</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm bg-emerald-600"></span> Архив</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // ЭКРАН ДНЯ (АДМИНИСТРАТОР)
+    // -------------------------------------------------------------------------
+    function renderAdminDayView() {
+      const workList = state.dayRequests
+        .filter((r) => r.status === 'work' || r.status === 'rework')
+        .sort((a, b) => (b.status === 'rework' ? 1 : 0) - (a.status === 'rework' ? 1 : 0));
+      const reviewList = state.dayRequests.filter((r) => r.status === 'review');
+      const archiveList = state.dayRequests.filter((r) => r.status === 'archive');
+
+      const currentList =
+        state.adminTab === 'work' ? workList :
+        state.adminTab === 'review' ? reviewList : archiveList;
+
+      const masterUrl = getDailyMasterUrl(state.selectedDate);
+
+      return `
+        <div class="space-y-4 animate-fade-in">
+          <!-- Шапка дня -->
+          <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button onclick="backToCalendar()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                <span>Календарь</span>
+              </button>
+              <div class="flex items-center gap-2">
+                <a href="${escapeHtml(masterUrl)}" target="_blank" rel="noopener"
+                  class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                  <span>Открыть как мастер</span>
+                </a>
+                <button onclick="handleAdminLogout()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs sm:text-sm font-semibold transition-colors">
+                  Выйти
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-end justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-blue-600 uppercase tracking-wider">Управление заявками</div>
+                <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 capitalize mt-0.5">
+                  ${formatDateLong(state.selectedDate, true)}
+                </h1>
+              </div>
+              <button onclick="loadDayRequests('${state.selectedDate}')" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors" title="Обновить список">
+                <svg class="w-5 h-5 ${state.loading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+              </button>
+            </div>
+
+            <!-- Панель действий -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <button onclick="triggerExcelUpload()"
+                class="py-3 px-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-colors">
+                <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                <span>Загрузить Excel</span>
+              </button>
+
+              <button onclick="openAddTicketModal()"
+                class="py-3 px-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm flex items-center justify-center gap-2 transition-colors">
+                <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                <span>Добавить заявку</span>
+              </button>
+
+              <button onclick="copyDailyLink('${state.selectedDate}')"
+                class="py-3 px-3.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-sm flex items-center justify-center gap-2 transition-colors">
+                <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/></svg>
+                <span>Скопировать ссылку дня</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Вкладки статусов -->
+          <div class="grid grid-cols-3 gap-1.5 bg-slate-200/80 p-1.5 rounded-2xl">
+            <button onclick="setAdminTab('work')"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${state.adminTab === 'work' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+              <span>В работе</span>
+              <span class="px-1.5 py-0.5 rounded-full text-[11px] ${state.adminTab === 'work' ? 'bg-blue-100 text-blue-700' : 'bg-slate-300/70 text-slate-700'}">${workList.length}</span>
+            </button>
+            <button onclick="setAdminTab('review')"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${state.adminTab === 'review' ? 'bg-white text-amber-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+              <span>На проверке</span>
+              <span class="px-1.5 py-0.5 rounded-full text-[11px] ${reviewList.length > 0 ? 'bg-amber-500 text-white' : 'bg-slate-300/70 text-slate-700'}">${reviewList.length}</span>
+            </button>
+            <button onclick="setAdminTab('archive')"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-1.5 ${state.adminTab === 'archive' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+              <span>Архив</span>
+              <span class="px-1.5 py-0.5 rounded-full text-[11px] ${state.adminTab === 'archive' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-300/70 text-slate-700'}">${archiveList.length}</span>
+            </button>
+          </div>
+
+          <!-- Список заявок -->
+          ${state.loading ? `
+            <div class="bg-white rounded-3xl border border-slate-200 p-10 flex flex-col items-center justify-center text-slate-400 gap-2">
+              <svg class="w-7 h-7 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+              </svg>
+              <span class="text-xs font-medium">Загрузка заявок...</span>
+            </div>
+          ` : `
+            <div class="space-y-2.5">
+              ${currentList.length > 0
+                ? currentList.map((r, idx) => renderTicketRowCard(r, idx, true)).join('')
+                : renderEmptyState(state.adminTab)
+              }
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // ЭКРАН МАСТЕРА (?date=YYYY-MM-DD, БЕЗ ПАРОЛЯ)
+    // -------------------------------------------------------------------------
+    function renderMasterDayView() {
+      const activeList = state.dayRequests
+        .filter((r) => r.status === 'work' || r.status === 'rework')
+        .sort((a, b) => (b.status === 'rework' ? 1 : 0) - (a.status === 'rework' ? 1 : 0));
+      const reviewList = state.dayRequests.filter((r) => r.status === 'review');
+      const archiveList = state.dayRequests.filter((r) => r.status === 'archive');
+
+      return `
+        <div class="space-y-4 animate-fade-in">
+          <!-- Шапка дня для мастера -->
+          <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-5 relative">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-slate-400 uppercase tracking-wider">Заявки на день</div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 capitalize mt-0.5 leading-tight">
+                  ${formatDateLong(state.selectedDate, false)}
+                </h1>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="loadDayRequests('${state.selectedDate}')" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors" title="Обновить">
+                  <svg class="w-5 h-5 ${state.loading ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                </button>
+                <button onclick="goToAdminFromMaster()" class="p-2.5 rounded-xl text-slate-300 hover:text-slate-600 hover:bg-slate-100 transition-colors" title="Вход для администратора">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+              <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700">В работе: ${activeList.length}</span>
+              ${reviewList.length > 0 ? `<span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800">На проверке: ${reviewList.length}</span>` : ''}
+              ${archiveList.length > 0 ? `<span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">Выполнено: ${archiveList.length}</span>` : ''}
+            </div>
+          </div>
+
+          ${state.loading ? `
+            <div class="bg-white rounded-3xl border border-slate-200 p-10 flex flex-col items-center justify-center text-slate-400 gap-2">
+              <svg class="w-7 h-7 animate-spin text-blue-600" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+              </svg>
+              <span class="text-xs font-medium">Загрузка заявок...</span>
+            </div>
+          ` : `
+            <!-- Активные заявки -->
+            <div class="space-y-2.5">
+              ${activeList.length > 0
+                ? activeList.map((r, idx) => renderTicketRowCard(r, idx, false)).join('')
+                : `<div class="bg-white rounded-3xl border border-slate-200 p-8 text-center">
+                     <div class="text-3xl mb-2">✅</div>
+                     <div class="font-bold text-slate-800">Активных заявок нет</div>
+                     <div class="text-sm text-slate-500 mt-1">На этот день все текущие заявки выполнены или отправлены на проверку.</div>
+                   </div>`
+              }
+            </div>
+
+            <!-- Блок «На проверке» -->
+            ${reviewList.length > 0 ? `
+              <div class="pt-2 space-y-2.5">
+                <div class="px-1 text-xs font-bold text-amber-700 uppercase tracking-wider">На проверке (${reviewList.length})</div>
+                ${reviewList.map((r, idx) => renderTicketRowCard(r, idx, false)).join('')}
+              </div>
+            ` : ''}
+
+            <!-- Скрытый архив -->
+            ${archiveList.length > 0 ? `
+              <div class="pt-2">
+                <button onclick="toggleMasterArchive()" class="w-full py-3 px-4 rounded-2xl bg-slate-200/70 hover:bg-slate-200 text-slate-700 font-semibold text-sm flex items-center justify-between transition-colors">
+                  <span>${state.masterShowArchive ? 'Скрыть выполненные' : `Показать выполненные (${archiveList.length})`}</span>
+                  <svg class="w-4 h-4 transition-transform ${state.masterShowArchive ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                </button>
+                ${state.masterShowArchive ? `
+                  <div class="mt-2.5 space-y-2.5 opacity-80">
+                    ${archiveList.map((r, idx) => renderTicketRowCard(r, idx, false)).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+          `}
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // КАРТОЧКА-СТРОКА ЗАЯВКИ
+    // -------------------------------------------------------------------------
+    function renderTicketRowCard(req, index, isAdmin) {
+      const mainTitle = req.title || req.address || formatReqHeader(req);
+      const subTitle = req.title && req.address ? `${req.address} • ${formatReqHeader(req)}` : formatReqHeader(req);
+      const urgent = isUrgentPriority(req.priority);
+      const photoCount = getPhotosArray(req).length;
+
+      let borderClass = 'border-slate-200 hover:border-blue-300';
+      let bgClass = 'bg-white';
+      if (req.status === 'rework') {
+        borderClass = 'border-rose-300 ring-1 ring-rose-200';
+        bgClass = 'bg-rose-50/40';
+      } else if (req.status === 'review') {
+        borderClass = 'border-amber-200';
+        bgClass = isAdmin ? 'bg-white' : 'bg-amber-50/30';
+      }
+
+      return `
+        <div onclick="openTicketModal('${req.id}')"
+          class="${bgClass} rounded-2xl border ${borderClass} p-4 shadow-2xs hover:shadow-sm transition-all cursor-pointer active:scale-[0.99]">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <!-- Верхняя строка бейджей -->
+              <div class="flex items-center flex-wrap gap-1.5 mb-1.5">
+                <span class="text-xs font-bold text-slate-400">#${index + 1}</span>
+                ${req.status === 'rework' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-600 text-white">На доработке</span>` : ''}
+                ${req.is_new && (req.status === 'work' || req.status === 'rework') ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-600 text-white">Новая</span>` : ''}
+                ${urgent ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-rose-700">${escapeHtml(req.priority)}</span>` : ''}
+                ${req.status === 'review' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-800">${isAdmin ? 'Ждёт проверки' : 'На проверке'}</span>` : ''}
+                ${req.status === 'archive' ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-700">Выполнено</span>` : ''}
+                ${req.screenshot_url ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600">Скриншот</span>` : ''}
+              </div>
+
+              <!-- Заголовок / Адрес -->
+              <div class="text-base font-bold text-slate-900 leading-snug">${escapeHtml(mainTitle)}</div>
+              <div class="text-xs text-slate-500 mt-0.5">${escapeHtml(subTitle)}</div>
+
+              <!-- Проблема -->
+              ${req.problem ? `
+                <p class="text-sm text-slate-700 mt-2 line-clamp-2 leading-snug">${escapeHtml(req.problem)}</p>
+              ` : ''}
+
+              <!-- Замечание при доработке -->
+              ${req.status === 'rework' && req.admin_comment ? `
+                <div class="mt-2 text-xs font-semibold text-rose-700 bg-rose-100/80 px-2.5 py-1.5 rounded-xl">
+                  На доработку: ${escapeHtml(req.admin_comment)}
+                </div>
+              ` : ''}
+
+              <!-- Счётчик фото -->
+              ${photoCount > 0 ? `
+                <div class="mt-2 flex items-center gap-1 text-xs font-semibold text-slate-500">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                  <span>Фото: ${photoCount}</span>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="text-slate-300 self-center shrink-0">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderEmptyState(tab) {
+      const texts = {
+        work: { title: 'Нет заявок в работе', desc: 'Загрузите файл Excel или добавьте заявку вручную.' },
+        review: { title: 'На проверке пусто', desc: 'Здесь появятся заявки, когда мастера нажмут «Готово».' },
+        archive: { title: 'Архив пока пуст', desc: 'Принятые заявки («ОК») будут храниться здесь.' }
+      };
+      const t = texts[tab] || texts.work;
+      return `
+        <div class="bg-white rounded-3xl border border-slate-200 p-8 text-center">
+          <div class="text-base font-bold text-slate-800">${t.title}</div>
+          <div class="text-sm text-slate-500 mt-1">${t.desc}</div>
+        </div>
+      `;
+    }
+
+    // Запуск приложения
+    initApp();
+  </script>
+</body>
+</html>
