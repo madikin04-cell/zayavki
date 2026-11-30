@@ -9,7 +9,7 @@
   <!-- Supabase JS v2 -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS для чтения .xls и .xlsx -->
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <!-- Шрифт Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -674,6 +674,12 @@
 
     function formatExcelDateValue(val) {
       if (val === null || val === undefined || val === '') return '';
+      if (val instanceof Date && !isNaN(val.getTime())) {
+        const dd = String(val.getDate()).padStart(2, '0');
+        const mm = String(val.getMonth() + 1).padStart(2, '0');
+        const yyyy = val.getFullYear();
+        return `${dd}.${mm}.${yyyy}`;
+      }
       if (typeof val === 'number' && val > 20000 && val < 90000) {
         const utcDays = Math.floor(val - 25569);
         const date = new Date(utcDays * 86400 * 1000);
@@ -688,26 +694,37 @@
     function formatExcelPhone(val) {
       if (val === null || val === undefined || val === '') return '';
       if (typeof val === 'number') {
+        if (!isFinite(val)) return '';
         return Math.round(val).toString();
       }
       let str = String(val).trim();
-      // Если научная нотация (например, 8.95263E+10)
+      if (!str || str === '-' || str === '—') return '';
+      // Если число записано в научной нотации (например, 8.9641E+10)
       if (/^[\d.,]+[eE][+-]?\d+$/.test(str)) {
         const num = Number(str.replace(',', '.'));
         if (!isNaN(num)) return Math.round(num).toString();
       }
-      return str.replace(/\.0+$/, '').replace(/[^\d+\-() ]/g, '').trim();
+      // Убираем хвостовое .0 у чисел, сохранённых строкой
+      str = str.replace(/\.0+$/, '').trim();
+      // Убираем пустые скобки, если вдруг остались
+      str = str.replace(/\(\s*\)/g, '').trim();
+      if (!str || str === '-' || str === '—') return '';
+      return str;
     }
 
-    function findRightCellValue(row, labelRegex, stopRegex) {
+    /**
+     * Ищет в строке ячейку, чей текст (в нижнем регистре после trim) строго совпадает
+     * с одним из допустимых лейблов (например, ['телефон:', 'телефон']),
+     * и возвращает первую непустую ячейку справа до стоп-лейбла.
+     */
+    function findStrictRightCellValue(row, exactLabels, stopRegex) {
       for (let c = 0; c < row.length; c++) {
-        const cellText = String(row[c] ?? '').trim();
-        if (!cellText) continue;
-        if (labelRegex.test(cellText)) {
-          const afterColon = cellText.replace(labelRegex, '').trim();
-          if (afterColon.length > 0) {
-            return afterColon;
-          }
+        const rawCell = String(row[c] ?? '').trim();
+        if (!rawCell) continue;
+        const lower = rawCell.toLowerCase();
+
+        // Строгое совпадение с точным названием поля (исключает «контактный телефон:»)
+        if (exactLabels.includes(lower)) {
           for (let k = c + 1; k < row.length; k++) {
             const val = row[k];
             const valStr = String(val ?? '').trim();
@@ -715,47 +732,54 @@
             if (stopRegex && stopRegex.test(valStr)) return '';
             return val;
           }
+          return '';
+        }
+
+        // Вариант, когда значение записано в той же ячейке сразу после «Лейбл: »
+        for (const lbl of exactLabels) {
+          if (lbl.endsWith(':') && lower.startsWith(lbl)) {
+            const remainder = rawCell.slice(lbl.length).trim();
+            if (remainder) return remainder;
+          }
         }
       }
       return '';
     }
 
     function parseTicketsFromSheetRows(rows, workDate) {
+      // 1. Разбиваем лист на блоки строго начиная с каждой строки «Заявка №»
+      // и заканчивая перед следующей «Заявка №» или «Линия отреза».
+      // Строка «Контактный телефон: 500-100» выше «Заявка №» вообще не попадает в блок.
       const blocks = [];
-      let currentBlock = [];
-      let blockHasTicketHeader = false;
+      let currentBlock = null;
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r] || [];
         const rowJoined = row.map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
         if (!rowJoined) continue;
 
-        const isCutLine = /Линия\s+отреза/i.test(rowJoined);
-        const isContactHeader = /Контактный\s+телефон/i.test(rowJoined);
-        const isTicketHeader = /Заявка\s*№/i.test(rowJoined);
-
-        if (isCutLine) {
-          if (currentBlock.length > 0) {
+        if (/Линия\s+отреза/i.test(rowJoined)) {
+          if (currentBlock && currentBlock.length > 0) {
             blocks.push(currentBlock);
-            currentBlock = [];
-            blockHasTicketHeader = false;
           }
+          currentBlock = null;
           continue;
         }
 
-        if ((isContactHeader || isTicketHeader) && blockHasTicketHeader) {
-          blocks.push(currentBlock);
-          currentBlock = [];
-          blockHasTicketHeader = false;
+        if (/Заявка\s*№/i.test(rowJoined)) {
+          if (currentBlock && currentBlock.length > 0) {
+            blocks.push(currentBlock);
+          }
+          currentBlock = [row];
+          continue;
         }
 
-        currentBlock.push(row);
-        if (isTicketHeader) {
-          blockHasTicketHeader = true;
+        if (currentBlock) {
+          currentBlock.push(row);
         }
       }
 
-      if (currentBlock.length > 0 && blockHasTicketHeader) {
+      if (currentBlock && currentBlock.length > 0) {
         blocks.push(currentBlock);
       }
 
@@ -776,86 +800,117 @@
           const row = block[r];
           const rowText = row.map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
 
-          // 1) req_num и req_date из «Заявка № 173181 от 26.11.2026 14:19:41»
+          // 1) req_num и req_date из «Заявка № 174369 от 29.11.2026 11:50:10»
           if (!req_num && /Заявка\s*№/i.test(rowText)) {
-            const m = rowText.match(/Заявка\s*№\s*([\dA-Za-zА-Яа-я-]+)(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?))?/i);
+            const m = rowText.match(/Заявка\s*№\s*(\d+)\s+от\s+(\d{2}\.\d{2}\.\d{4})/i);
             if (m) {
               req_num = m[1].trim();
-              req_date = m[2] ? m[2].trim().split(' ')[0] : '';
+              req_date = m[2].trim();
+            } else {
+              const fallback = rowText.match(/Заявка\s*№\s*([\dA-Za-zА-Яа-я-]+)/i);
+              if (fallback) req_num = fallback[1].trim();
             }
           }
 
-          // 2) address (справа от «Адрес:» до «Время приема:»)
-          if (!address && /Адрес\s*:/i.test(rowText)) {
-            const val = findRightCellValue(row, /Адрес\s*:/i, /Время\s+приема/i);
-            address = String(val ?? '').trim();
+          // 2) address (строго «адрес:» / «адрес» до «время приема:»)
+          if (!address) {
+            const val = findStrictRightCellValue(row, ['адрес:', 'адрес'], /время\s+приема/i);
+            if (val !== '') address = String(val).trim();
           }
 
-          // 3) phone (справа от «Телефон:» до «Дата выполнения:»)
-          if (!phone && /Телефон\s*:/i.test(rowText)) {
-            const pVal = findRightCellValue(row, /Телефон\s*:/i, /Дата\s+выполнения/i);
+          // 3) phone (строго «телефон:» / «телефон» до «дата выполнения:», никогда не «контактный телефон»)
+          if (!phone) {
+            const pVal = findStrictRightCellValue(row, ['телефон:', 'телефон'], /дата\s+выполнения/i);
             if (pVal !== '') phone = formatExcelPhone(pVal);
           }
 
-          // 6) exec_date (справа от «Дата выполнения:»)
-          if (!exec_date && /Дата\s+выполнения\s*:/i.test(rowText)) {
-            const dVal = findRightCellValue(row, /Дата\s+выполнения\s*:/i, null);
+          // 4) exec_date (строго «дата выполнения:» / «дата выполнения»)
+          if (!exec_date) {
+            const dVal = findStrictRightCellValue(row, ['дата выполнения:', 'дата выполнения'], null);
             if (dVal !== '') exec_date = formatExcelDateValue(dVal);
           }
 
-          // 4) applicant (справа от «Заявитель:» до «Время выполнения:»)
-          if (!applicant && /Заявитель\s*:/i.test(rowText)) {
-            const val = findRightCellValue(row, /Заявитель\s*:/i, /Время\s+выполнения/i);
-            applicant = String(val ?? '').trim();
+          // 5) applicant (строго «заявитель:» / «заявитель» до «время выполнения:»)
+          if (!applicant) {
+            const val = findStrictRightCellValue(row, ['заявитель:', 'заявитель'], /время\s+выполнения/i);
+            if (val !== '') applicant = String(val).trim();
           }
 
-          // 5) priority (справа от «Приоритет:» до «Срок по регламенту:»)
-          if (!priority && /Приоритет\s*:/i.test(rowText)) {
-            const val = findRightCellValue(row, /Приоритет\s*:/i, /Срок\s+по\s+регламенту/i);
-            priority = String(val ?? '').trim();
+          // 6) priority (строго «приоритет:» / «приоритет» до «срок по регламенту:»)
+          if (!priority) {
+            const val = findStrictRightCellValue(row, ['приоритет:', 'приоритет'], /срок\s+по\s+регламенту/i);
+            if (val !== '') priority = String(val).trim();
           }
 
-          // 7) problem (справа от «Проблема:», включая перенос на следующую строку)
-          if (!problem && /Проблема\s*:/i.test(rowText)) {
-            const val = findRightCellValue(row, /Проблема\s*:/i, null);
-            problem = String(val ?? '').trim();
-            if (r + 1 < block.length) {
-              const nextRowText = block[r + 1].map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
-              if (
-                nextRowText &&
-                !/Вид\s+работ|Система\s+работ|Дата\s+исполнения|Исполнитель|Подпись|Сальдо|Код\s+домофона/i.test(nextRowText)
-              ) {
-                problem = problem ? `${problem} ${nextRowText}` : nextRowText;
+          // 7) problem (строго «проблема:» / «проблема», включая возможный перенос на следующую строку)
+          if (!problem) {
+            const val = findStrictRightCellValue(row, ['проблема:', 'проблема'], null);
+            if (val !== '') {
+              problem = String(val).trim();
+              if (r + 1 < block.length) {
+                const nextRowText = block[r + 1].map((c) => String(c ?? '').trim()).filter(Boolean).join(' ');
+                if (
+                  nextRowText &&
+                  !/^№\b|Вид\s+работ|Система\s+работ|Дата\s+исполнения|Исполнитель|Подпись|Сальдо|Код\s+домофона|Выполненные\s+работы/i.test(nextRowText)
+                ) {
+                  problem = `${problem} ${nextRowText}`;
+                }
               }
             }
           }
 
-          // 8) work_type (под заголовком «Вид работ / описание»)
+          // 8) work_type (под заголовком «Вид работ / описание», между «Система работ» и «Кол-во»)
           if (!work_type && /Вид\s+работ/i.test(rowText)) {
             let colIdx = -1;
+            let sysColIdx = -1;
+            let qtyColIdx = -1;
+
             for (let c = 0; c < row.length; c++) {
-              if (/Вид\s+работ/i.test(String(row[c] ?? ''))) {
-                colIdx = c;
-                break;
-              }
+              const cellStr = String(row[c] ?? '').trim();
+              if (/Вид\s+работ/i.test(cellStr)) colIdx = c;
+              else if (/Система\s+работ/i.test(cellStr)) sysColIdx = c;
+              else if (/Кол-во|Количество/i.test(cellStr)) qtyColIdx = c;
             }
+
             if (colIdx !== -1) {
               for (let nr = r + 1; nr < Math.min(block.length, r + 4); nr++) {
-                const nextRow = block[nr];
-                let candidate = String(nextRow[colIdx] ?? '').trim();
-                if (!candidate) {
-                  for (let offset = -1; offset <= 2; offset++) {
-                    const idx = colIdx + offset;
-                    if (idx >= 0 && idx < nextRow.length) {
-                      const txt = String(nextRow[idx] ?? '').trim();
-                      if (txt && !/^\d+$/.test(txt) && !/Подпись|Оценка|Исполнитель/i.test(txt)) {
-                        candidate = txt;
-                        break;
-                      }
+                const nextRow = block[nr] || [];
+                let candidate = '';
+
+                // Сначала пробуем точный столбец и ближайший диапазон [colIdx - 2 .. colIdx + 5]
+                const minCol = Math.max(sysColIdx !== -1 ? sysColIdx + 1 : 0, colIdx - 2);
+                const maxCol = Math.min(
+                  qtyColIdx !== -1 ? qtyColIdx - 1 : nextRow.length - 1,
+                  colIdx + 5
+                );
+
+                // Приоритет — прямо в colIdx
+                const direct = String(nextRow[colIdx] ?? '').trim();
+                if (direct && !/^\d+$/.test(direct) && !/Подпись|Исполнитель|Выполненные\s+работы/i.test(direct)) {
+                  candidate = direct;
+                } else {
+                  for (let c = minCol; c <= maxCol; c++) {
+                    const txt = String(nextRow[c] ?? '').trim();
+                    if (txt && !/^\d+$/.test(txt) && txt !== '-' && !/Подпись|Исполнитель|Выполненные\s+работы/i.test(txt)) {
+                      candidate = txt;
+                      break;
                     }
                   }
                 }
-                if (candidate && !/Подпись|Исполнитель|Дата\s+факт/i.test(candidate)) {
+
+                // Запасной проход: первая непустая ячейка после «Система работ» и до «Кол-во»
+                if (!candidate && sysColIdx !== -1) {
+                  const endCol = qtyColIdx !== -1 ? qtyColIdx - 1 : nextRow.length - 1;
+                  for (let c = sysColIdx + 1; c <= endCol; c++) {
+                    const txt = String(nextRow[c] ?? '').trim();
+                    if (txt && !/^\d+$/.test(txt) && txt !== '-' && !/Подпись|Исполнитель|Выполненные\s+работы/i.test(txt)) {
+                      candidate = txt;
+                      break;
+                    }
+                  }
+                }
+
+                if (candidate) {
                   work_type = candidate;
                   break;
                 }
@@ -869,7 +924,7 @@
             work_date: workDate,
             req_num: req_num || '',
             req_date: req_date || formatDateDMY(workDate),
-            title: '',
+            title: address || '',
             address: address || '',
             phone: phone || '',
             applicant: applicant || '',
@@ -907,7 +962,7 @@
           const workbook = XLSX.read(data, { type: 'array' });
           const firstSheetName = workbook.SheetNames[0];
           const sheet = workbook.Sheets[firstSheetName];
-          const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+          const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
 
           const parsed = parseTicketsFromSheetRows(rows, state.selectedDate);
           if (parsed.length === 0) {
@@ -916,33 +971,48 @@
             return;
           }
 
-          // Получаем существующие req_num за эту дату из Supabase
+          // Получаем существующие заявки за эту дату (id, req_num, phone) из Supabase
           const { data: existingRows, error: fetchErr } = await db
             .from('requests')
-            .select('req_num')
+            .select('id, req_num, phone')
             .eq('work_date', state.selectedDate);
 
           if (fetchErr) throw fetchErr;
 
-          const existingNums = new Set(
-            (existingRows || [])
-              .map((r) => String(r.req_num || '').trim())
-              .filter(Boolean)
-          );
+          const existingByNum = new Map();
+          for (const r of (existingRows || [])) {
+            const num = String(r.req_num || '').trim();
+            if (num) existingByNum.set(num, r);
+          }
 
           const toInsert = [];
+          const phoneUpdates = [];
+          const seenInFile = new Set();
           let skippedCount = 0;
 
           for (const item of parsed) {
             const num = String(item.req_num || '').trim();
-            if (num && existingNums.has(num)) {
+            if (num && seenInFile.has(num)) {
+              skippedCount++;
+              continue;
+            }
+            if (num) seenInFile.add(num);
+
+            if (num && existingByNum.has(num)) {
+              const existing = existingByNum.get(num);
+              const existingPhone = String(existing.phone || '').trim();
+              const needsPhoneFix = !existingPhone || existingPhone.includes('500-100');
+
+              if (needsPhoneFix && item.phone) {
+                phoneUpdates.push({ id: existing.id, phone: item.phone });
+              }
               skippedCount++;
             } else {
-              if (num) existingNums.add(num);
               toInsert.push(item);
             }
           }
 
+          // 1. Добавляем новые заявки
           if (toInsert.length > 0) {
             const { error: insertErr } = await db
               .from('requests')
@@ -950,14 +1020,34 @@
             if (insertErr) throw insertErr;
           }
 
+          // 2. Автоматически исправляем телефоны у существующих дублей (если там было пусто или 500-100)
+          let updatedPhonesCount = 0;
+          if (phoneUpdates.length > 0) {
+            showGlobalLoader(`Обновление телефонов (${phoneUpdates.length})...`);
+            for (const upd of phoneUpdates) {
+              const { error: updErr } = await db
+                .from('requests')
+                .update({ phone: upd.phone, updated_at: new Date().toISOString() })
+                .eq('id', upd.id);
+              if (!updErr) updatedPhonesCount++;
+            }
+          }
+
           await loadDayRequests(state.selectedDate, true);
           state.adminTab = 'work';
           render();
 
-          if (toInsert.length > 0 && skippedCount > 0) {
-            showToast(`Добавлено новых заявок: ${toInsert.length}, пропущено дублей: ${skippedCount}`, 'success');
-          } else if (toInsert.length > 0) {
-            showToast(`Добавлено новых заявок: ${toInsert.length}`, 'success');
+          // Итоговое уведомление
+          const parts = [];
+          if (toInsert.length > 0) parts.push(`добавлено новых: ${toInsert.length}`);
+          if (updatedPhonesCount > 0) parts.push(`обновлено телефонов: ${updatedPhonesCount}`);
+          if (skippedCount > 0 && updatedPhonesCount === 0 && toInsert.length > 0) {
+            parts.push(`пропущено дублей: ${skippedCount}`);
+          }
+
+          if (parts.length > 0) {
+            const msg = parts.join(', ');
+            showToast(msg.charAt(0).toUpperCase() + msg.slice(1), 'success');
           } else {
             showToast(`Новых заявок нет (все ${skippedCount} уже загружены)`, 'info');
           }
